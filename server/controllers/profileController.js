@@ -37,11 +37,31 @@ export async function registerMember(req, res) {
   const emailBody = `
 <div>
 <p>
-Your GTCS membership registration was succesfull. Your registered email:
+Your GTCS membership registration was succesfull. Your registered email is:
 </p>
 <p>${req.body.email}</p>
+
+<h2>REVIEW YOUR ACCOUNT DETAILS</h2>
+<p>
+  1) log in to your account <a href="https://gtcooperative.com">Login</a> using the email address you registered and the default password of 12345678 
+  2) After logging in, Click on the "profile" tab to review your account details and click "edit". After reviewing your account details, click "save" to update your profile.
+</p>
+
+<h2>CHANGE YOUR PASSWORD</h2>
 <p> Click the link below to create your password</p>
-<a href="https://savings-loan-app-n3mm.vercel.app/forgotpasswordpage"> Change your password</a>
+<a href="https://gtcooperative.com/forgotpasswordpage"> Change your password</a>
+
+<h2> DOWNLOAD THE GTCS APP</h2>
+<p>The app is where you will see your savings, loans and statements, receive notices and manage your membership. Here is how to set it up.</p>
+<p> Download the GTCS App from the Google Play Store using the link below.</p>
+
+<a href="https://play.google.com/store/apps/details?id=com.gtcooperative.app&pcampaignid=web_share">Download the GTCS App</a>
+<p>Once you have downloaded the app, log in using your registered email and the password you created.</p>
+<p></p>
+<h2>NEED HELP?</h2>
+<p>If  does not work, reply to this email or call +234 701 187 1220 and we will attend to your request.</p>
+<p>Thank you for being a valued member of GTCS.</p>
+<p>GTCS Support Team</p>
 </div>
 `
     const newMember ={title:req.body.title, firstName:req.body.firstName,
