@@ -9,6 +9,7 @@ import AdminLogin from "../models/adminLogin.js";
 
 import dotenv from 'dotenv';
 import { sendMail, sendSMSNG } from "./sendGrid.js";
+import { triggerMemberRegisteredWebhook } from "./webhook.js";
 dotenv.config();
  // Send OTP via email (or SMS)
   const transporter = nodemailer.createTransport({
@@ -91,7 +92,13 @@ Your GTCS membership registration was succesfull. Your registered email is:
          await memberRecords.save();
         //  await transporter.sendMail(mailOptions);
 
-        await sendMail(req.body.email, 'GTCS Member Registration', 'Registration Successfull', emailBody )
+        // The SendGrid welcome email is still sent. The n8n webhook is fired
+        // alongside it (not before/after) so a slow automation cannot add to the
+        // registration response time, and a failed one cannot break signup.
+        await Promise.allSettled([
+          sendMail(req.body.email, 'GTCS Member Registration', 'Registration Successfull', emailBody),
+          triggerMemberRegisteredWebhook(memberRecords),
+        ]);
         res.status(200).json({message: 'Member registration successfull'})
         }
 
