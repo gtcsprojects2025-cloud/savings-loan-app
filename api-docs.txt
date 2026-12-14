@@ -468,6 +468,53 @@ Status Code 500: {error:"Server error try again later"}
 
 ======================================================================================
 
+=====================================================================================
+
+End-point: "/api/transaction" -> n8n member alerts (credit / debit)
+-------------------------------------------------------------------------------------
+The deposit and withdrawal branches of PUT /api/transaction push an event to
+N8N_TRANSACTION_WEBHOOK_URL, falling back to N8N_MEMBER_WEBHOOK_URL so a single
+n8n workflow (e.g. /webhook/new-member) can handle registrations and transaction
+alerts; branch on "event" (or "direction") inside the workflow.
+
+Headers sent:
+    Content-Type: application/json
+    x-gtcs-event: transaction.deposit | transaction.withdrawal
+    x-gtcs-delivery: <transaction _id>            (use it to dedupe retries)
+    x-webhook-secret: <N8N_WEBHOOK_SECRET>        (only when configured)
+    x-gtcs-signature: sha256=<HMAC-SHA256 of the raw body using N8N_WEBHOOK_SECRET>
+
+Body (example: withdrawal / debit):
+{
+    "event": "transaction.withdrawal",
+    "eventId": "68c94913315d8630fd819d9b",
+    "occurredAt": "2026-12-14T10:00:31.537Z",
+    "direction": "debit",              // "credit" for deposits
+    "template": "debit-alert",         // "credit-alert" for deposits
+    "transactionType": "withdraw",
+    "amount": 5000,
+    "currency": "NGN",
+    "balanceAfter": 45000,
+    "loanAmount": 0,
+    "loanBalance": 0,
+    "comment": "September donation",
+    "message": "Debit Alert!\nNGN 5,000.00 has been debited from your GTCS Saving Account.\nBalance: NGN 45,000.00\nDate: 14 Dec 2026, 11:00",
+    "name": "Mr Roland Ayuk",
+    "email": "rolandmario2@gmail.com",
+    "phone": "+2347068497568",
+    "member": { "id", "title", "firstName", "lastName", "email", "phoneNo" },
+    "transaction": { "id", "savingAmount", "loanAmount", "transactionType", "comment", "dateCreated" }
+}
+
+Delivery rules:
+    - 3s timeout per attempt, 2 attempts (retried on network errors and 5xx only)
+    - Uses N8N_MEMBER_WEBHOOK_URL when N8N_TRANSACTION_WEBHOOK_URL is empty
+    - Skipped when both URLs are unset (the API keeps working)
+    - Delivery failures are logged and never fail the member's transaction
+
+=====================================================================================
+
+
 */
 
 

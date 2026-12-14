@@ -1,31 +1,13 @@
 import ACCOUNT from "../models/account.js"
 import TRANSACTION from "../models/transactions.js";
 import mongoose from "mongoose";
-import nodemailer from "nodemailer"
-
 
 import dotenv from 'dotenv';
 import { sendMail, sendSMSNG } from "./sendGrid.js";
 import Register from "../models/register.js";
 import prepareNumbersForSMS from "./formatPhoneNumber.js";
+import { triggerTransactionWebhook } from "./webhook.js";
 dotenv.config();
-
- // Send OTP via email (or SMS)
-
-  const transporter = nodemailer.createTransport({
-    secure:false,
-    host: 'smtp.gmail.com',
-    port:587,
-    requireTLS:true,
-    logger: true,
-    debug:true,
-    auth: {
-      user: 'rolandmario2@gmail.com',
-      pass: 'nnlykezsxuhyibbp',
-    },
-
-
-  });
 
 
 export async function create_account(req, res) {
@@ -111,14 +93,7 @@ export async function transaction(req, res) {
             dateCreated:new Date()
         }
 
-         const emailBody = `
-         <div>
-         <h2>Deposit Alert!</h2>
-         <p>NGN ${req.body.savingAmount}.00 has been added to your GTCS Saving Account</p>
-         <p> Date: ${Date.now}</p>
-         </div>
-         `
-const amount = Number(req.body.savingAmount).toLocaleString();
+        const amount = Number(req.body.savingAmount).toLocaleString();
 const date = new Date().toLocaleString('en-NG', { 
     dateStyle: 'medium', 
     timeStyle: 'short' 
@@ -128,23 +103,20 @@ const smsBody = `Deposit Alert!
 NGN ${amount}.00 has been added to your GTCS Saving Account.
 Date: ${date}`;
 
-    const mailOptions = {
-        from: '"GTCS SUPPORT" <rolandmario2@gmail.com>',
-        to: req.body.email,
-        subject: 'GTCS Account Creation',
-        text: `A successfull transaction has been completed on your GTCS account`,
-    };
         if(req.body.transactionType==="deposit"){
         //find account records
         console.log("validating records")
-        
+
         const account_records = await ACCOUNT.findOne({BVN: req.body.BVN});
         const userRegistered = await Register.findOne({BVN: req.body.BVN})
-        
+
         console.log("validated...")
         if(!account_records){
             res.status(400).json({message: "account not found"});
             console.log("records not found")
+        }else if(!userRegistered){
+            res.status(404).json({message: "Member registration not found"});
+            console.log("member registration not found")
         }else{
             console.log("proccessing records")
             const depositAmount = Number(req.body.savingAmount);
@@ -159,29 +131,42 @@ Date: ${date}`;
             }
             );
              console.log("Account updated")
-            //  const userRegistered = await Register.findOne({BVN: req.body.BVN})
-            //  await sendSMSNG(`+${userRegistered.phoneNo}`, smsBody)
-            const formattedPhoneNo = prepareNumbersForSMS(userRegistered.phoneNo)
-            console.log('formatted phone No: ',formattedPhoneNo)
-            
-            if (!depositAccount) return res.status(404).json({message:'User not found'});
-            
+
+            if (!depositAccount || depositAccount.matchedCount === 0) return res.status(404).json({message:'User not found'});
+
             const transaction_details = new TRANSACTION(account_details);
             await transaction_details.save();
-            //  await transporter.sendMail(mailOptions);
-            // await sendMail(req.body.email, 'Deposit Transaction', 'Deposit', emailBody)
-            
-            await sendSMSNG(formattedPhoneNo, smsBody)
+
+            const formattedPhoneNo = prepareNumbersForSMS(userRegistered.phoneNo)
+            console.log('formatted phone No: ',formattedPhoneNo)
+
+            // Balance AFTER the update, so the credit alert shows the real balance
+            const updatedAccount = await ACCOUNT.findOne({BVN: req.body.BVN});
+
+            // Member SMS and the n8n credit alert (email/WhatsApp) run together;
+            // allSettled keeps either one from failing/blocking the deposit.
+            await Promise.allSettled([
+                sendSMSNG(formattedPhoneNo, smsBody),
+                triggerTransactionWebhook({
+                    transaction: transaction_details,
+                    member: userRegistered,
+                    account: updatedAccount,
+                }),
+            ]);
             res.status(200).json({ message: 'Deposit successfully!' });
         }
         }else if(req.body.transactionType==="withdraw"){
-            // withdraw logic
+        // withdraw logic
         console.log("validating withdrawal records")
         const account_records = await ACCOUNT.findOne({BVN: req.body.BVN});
+        const userRegistered = await Register.findOne({BVN: req.body.BVN});
         console.log("validated...")
         if(!account_records){
             res.status(400).json({message: "account not found"});
             console.log(" withdrawal records not found")
+        }else if(!userRegistered){
+            res.status(404).json({message: "Member registration not found"});
+            console.log(" withdrawal member registration not found")
         }else{
             console.log("proccessing withdrawal records")
             const withdrawalAmount = Number(req.body.savingAmount);
@@ -190,12 +175,28 @@ Date: ${date}`;
              { BVN: req.body.BVN },           // Filter
              { $inc: { savingAmount: -withdrawalAmount, loanAmount: -loanDepositAmount} } );
              console.log("Account updated")
-            if (!withdrawAccount) return res.status(404).json({message:'User not found'});
-            res.status(200).json({ message: 'Withdrawal successfully!' });
+            if (!withdrawAccount || withdrawAccount.matchedCount === 0) return res.status(404).json({message:'User not found'});
+
             const transaction_details = new TRANSACTION(account_details);
             await transaction_details.save();
-            await transporter.sendMail(mailOptions);
-           
+
+            const formattedPhoneNo = prepareNumbersForSMS(userRegistered.phoneNo);
+            // Balance AFTER the update, so the debit alert shows the real balance
+            const updatedAccount = await ACCOUNT.findOne({BVN: req.body.BVN});
+            const remainingBalance = Number(updatedAccount?.savingAmount || 0).toLocaleString();
+            const debitSmsBody = `Debit Alert!\nNGN ${withdrawalAmount.toLocaleString()}.00 has been debited from your GTCS Saving Account.\nBalance: NGN ${remainingBalance}.00\nDate: ${date}`;
+
+            // Save + notify BEFORE responding. The old flow responded first and
+            // then wrote to the DB / tried to respond again ("headers already sent").
+            await Promise.allSettled([
+                sendSMSNG(formattedPhoneNo, debitSmsBody),
+                triggerTransactionWebhook({
+                    transaction: transaction_details,
+                    member: userRegistered,
+                    account: updatedAccount,
+                }),
+            ]);
+            res.status(200).json({ message: 'Withdrawal successfully!' });
         }
         }else{
             // transfer logic
