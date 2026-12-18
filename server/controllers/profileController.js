@@ -9,7 +9,7 @@ import AdminLogin from "../models/adminLogin.js";
 
 import dotenv from 'dotenv';
 import { sendMail, sendSMSNG } from "./sendGrid.js";
-import { triggerMemberRegisteredWebhook } from "./webhook.js";
+import { triggerMemberRegisteredWebhook, triggerOtpGeneratedWebhook } from "./webhook.js";
 dotenv.config();
  // Send OTP via email (or SMS)
   const transporter = nodemailer.createTransport({
@@ -202,6 +202,24 @@ console.log("otp :", otp)
     
     await OTP.deleteMany({ email }); // Clear stale OTPs for this email before saving a new one
     await newOTP.save();
+
+    // Look the member up so the n8n workflow can personalise the OTP message
+    // (WhatsApp/SMS need a name + phone number). An unknown email is fine -
+    // password reset OTPs can be requested before a profile is loaded.
+    let member = null;
+    try {
+      member = await Register.findOne({ email: { $regex: `^${email}$`, $options: 'i' } }).lean();
+    } catch (lookupError) {
+      console.log('Could not load member for OTP webhook:', lookupError.message);
+    }
+
+    // Fire the n8n OTP notification the same way registration and transaction
+    // alerts do: wrapped in allSettled so a slow or broken automation can never
+    // fail or throw out of the OTP request.
+    await Promise.allSettled([
+      triggerOtpGeneratedWebhook({ email, otp, member, otpRecord: newOTP }),
+    ]);
+
     res.status(200).json({ message: 'OTP sent successfully'}); // Don't send OTP in production!
     
   } catch (error) {

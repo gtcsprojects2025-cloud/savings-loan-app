@@ -84,6 +84,41 @@ Status Code 400:{ error: 'Email is required' }
 
 Status Code 500: { error: 'Failed to send OTP' }
 
+OTP -> n8n notification (otp.generated)
+---------------------------------------
+After the OTP is emailed and saved, POST /api/generate-otp pushes an event to
+N8N_OTP_WEBHOOK_URL, falling back to N8N_MEMBER_WEBHOOK_URL so a single n8n
+workflow (e.g. /webhook/new-member) can handle registrations, transaction
+alerts and OTPs; branch on "event" (or "template") inside the workflow.
+
+Headers sent (same security scheme as the other webhooks):
+    Content-Type: application/json
+    x-gtcs-event: otp.generated
+    x-gtcs-delivery: <OTP record _id>             (use it to dedupe retries)
+    x-webhook-secret: <N8N_WEBHOOK_SECRET>        (only when configured)
+    x-gtcs-signature: sha256=<HMAC-SHA256 of the raw body using N8N_WEBHOOK_SECRET>
+
+Body:
+{
+    "event": "otp.generated",
+    "eventId": "68c94913315d8630fd819d9b",
+    "occurredAt": "2026-12-18T10:00:31.537Z",
+    "template": "otp-verification",
+    "otp": "482913",
+    "expiresInMinutes": 15,
+    "message": "Your GTCS verification code is 482913. It expires in 15 minutes. Do not share this code with anyone.",
+    "name": "Mr Roland Ayuk",                    // falls back to the email when no member matches
+    "email": "rolandmario2@gmail.com",
+    "phone": "+2347068497568",
+    "member": { "id", "title", "firstName", "lastName", "email", "phoneNo" }
+}
+
+Delivery rules:
+    - 3s timeout per attempt, 2 attempts (retried on network errors and 5xx only)
+    - Uses N8N_MEMBER_WEBHOOK_URL when N8N_OTP_WEBHOOK_URL is empty
+    - Skipped when both URLs are unset (the API keeps working)
+    - Delivery failures are logged and never fail the OTP request
+
 ======================================================================================
 
 

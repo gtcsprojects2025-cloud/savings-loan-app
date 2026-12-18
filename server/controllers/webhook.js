@@ -114,6 +114,52 @@ export function buildTransactionNotificationPayload({ transaction, member, accou
   };
 }
 
+/**
+ * Builds the payload pushed to n8n when an OTP is generated.
+ *
+ * The OTP itself IS the notification content here: the workflow delivers the
+ * code to the member (email / SMS / WhatsApp) instead of, or alongside, the
+ * SMTP mail sent by generateOTP. `message` holds a ready-to-send plain-text
+ * alert so n8n does not have to rebuild the wording.
+ */
+export function buildOtpGeneratedPayload({ email, otp, member, otpRecord, expiresInMinutes = 15 }) {
+  const memberRecord = member ?? {};
+  const minutes = Number(expiresInMinutes) || 15;
+  const rawPhoneNo = memberRecord.phoneNo ?? "";
+
+  const name =
+    [memberRecord.title, memberRecord.firstName, memberRecord.lastName]
+      .filter(Boolean)
+      .join(" ")
+      .trim() || email;
+
+  const message = `Your GTCS verification code is ${otp}. It expires in ${minutes} minutes. Do not share this code with anyone.`;
+
+  return {
+    event: "otp.generated",
+    // OTP record _id when available; the email+code pair is stable enough for
+    // n8n to dedupe a retried delivery.
+    eventId: String(otpRecord?._id ?? `${email}:${otp}`),
+    occurredAt: new Date().toISOString(),
+    template: "otp-verification",
+    otp,
+    expiresInMinutes: minutes,
+    message,
+    // Flat convenience fields, same shape as the member.registered event.
+    name,
+    email,
+    phone: rawPhoneNo ? prepareNumbersForSMS(rawPhoneNo) : "",
+    member: {
+      id: memberRecord._id ? String(memberRecord._id) : "",
+      title: memberRecord.title ?? "",
+      firstName: memberRecord.firstName ?? "",
+      lastName: memberRecord.lastName ?? "",
+      email,
+      phoneNo: rawPhoneNo ? String(rawPhoneNo) : "",
+    },
+  };
+}
+
 // HMAC of the exact raw body, so n8n can verify the call really came from us
 // (verify against the Webhook node's "Raw Body" option, not a re-stringified body).
 export function signWebhookBody(rawBody, secret) {
@@ -221,5 +267,32 @@ export async function triggerTransactionWebhook({ transaction, member, account }
     url,
     payload,
     label: `${payload.direction} notification webhook`,
+  });
+}
+
+/**
+ * Pushes an "otp.generated" event to the n8n Webhook node so the workflow can
+ * notify the member (email / SMS / WhatsApp) with their verification code.
+ *
+ * Member registration, transaction alerts and OTPs normally share one n8n
+ * workflow, so this falls back to N8N_MEMBER_WEBHOOK_URL. Set
+ * N8N_OTP_WEBHOOK_URL only when you want to route OTPs to a separate workflow.
+ *
+ * Skips quietly when neither URL is configured, so local development and
+ * environments without automations keep working.
+ */
+export async function triggerOtpGeneratedWebhook({ email, otp, member, otpRecord } = {}) {
+  const url = process.env.N8N_OTP_WEBHOOK_URL || process.env.N8N_MEMBER_WEBHOOK_URL;
+  if (!url) {
+    console.log("n8n OTP webhook skipped: neither N8N_OTP_WEBHOOK_URL nor N8N_MEMBER_WEBHOOK_URL is set");
+    return null;
+  }
+
+  const payload = buildOtpGeneratedPayload({ email, otp, member, otpRecord });
+
+  return postToN8n({
+    url,
+    payload,
+    label: "otp notification webhook",
   });
 }
